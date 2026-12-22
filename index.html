@@ -1,0 +1,202 @@
+<!doctype html><html lang=zh-CN><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
+<title>深圳临停防抓拍</title><style>body{font-family:sans-serif;padding:18px;max-width:560px;margin:auto}button{font-size:20px;padding:14px 22px;width:100%;margin:8px 0}input{font-size:17px;padding:10px;width:100%;box-sizing:border-box;margin:6px 0}.card{border:1px solid #ddd;border-radius:12px;padding:12px;margin:10px 0}.red{color:#c00}.orange{color:#e65100}.yellow{color:#9e7d00}.green{color:#1b7a1b}small{color:#666}</style></head>
+<body><h2>深圳临停防抓拍</h2>
+<p id=meta><small>数据加载中…</small></p>
+<p id=notice></p>
+<button id=loc>📍 用当前位置查</button>
+<p id=msg></p>
+<input id=name placeholder='或输入路名，如 高新中四道'><button id=byname>按路名查</button>
+<input id=coord placeholder='或粘贴坐标 lat,lng（高德/微信坐标勾选下方）'>
+<label><input type=checkbox id=gcj style='width:auto'> 这是高德/微信坐标(GCJ-02)</label>
+<button id=bycoord>按坐标查</button>
+<div id=out></div>
+<hr><p><small>看到抓拍摄像头？记录下来补全点位：</small></p>
+<button id=report>📷 这里有抓拍（记录当前位置）</button>
+<p><small>⚠️ 不在严管名单≠保证不被拍：黄线、禁停牌、巡逻车、铁骑、无人机仍可能抓拍，现场标志优先。监控数据只是已公布公告，非全市所有摄像头。</small></p>
+<script>
+// 判断口径与文案复用 Altare 版 park.pl / check_parking.py，只把计算搬到前端以便 HTTPS 自动定位。
+const out=document.getElementById('out'),msg=document.getElementById('msg');
+let D=null,lastPos=null;
+function esc(s){return String(s).replace(/</g,'&lt;')}
+function distPt(lat,lng,lat2,lng2){const kx=111320*Math.cos(lat*Math.PI/180);return Math.hypot((lng2-lng)*kx,(lat2-lat)*110540)}
+function distSeg(lat,lng,lng1,lat1,lng2,lat2){
+  const kx=111320*Math.cos(lat*Math.PI/180),ky=110540;
+  const ax=(lng1-lng)*kx,ay=(lat1-lat)*ky,bx=(lng2-lng)*kx,by=(lat2-lat)*ky;
+  const dx=bx-ax,dy=by-ay,den=dx*dx+dy*dy;
+  let t=den?-(ax*dx+ay*dy)/den:0;t=Math.max(0,Math.min(1,t));
+  const px=ax+t*dx,py=ay+t*dy;
+  return [Math.hypot(px,py),lng+px/kx,lat+py/ky];
+}
+function gcjToWgs(lat,lng){const a=6378245.0,ee=0.00669342162296594323,pi=Math.PI;
+  const delta=(la0,ln0)=>{const la=la0-35,ln=ln0-105;
+    let dlat=-100+2*ln+3*la+0.2*la*la+0.1*ln*la+0.2*Math.sqrt(Math.abs(ln));
+    dlat+=(20*Math.sin(6*ln*pi)+20*Math.sin(2*ln*pi))*2/3;dlat+=(20*Math.sin(la*pi)+40*Math.sin(la/3*pi))*2/3;
+    dlat+=(160*Math.sin(la/12*pi)+320*Math.sin(la*pi/30))*2/3;
+    let dlng=300+ln+2*la+0.1*ln*ln+0.1*ln*la+0.1*Math.sqrt(Math.abs(ln));
+    dlng+=(20*Math.sin(6*ln*pi)+20*Math.sin(2*ln*pi))*2/3;dlng+=(20*Math.sin(ln*pi)+40*Math.sin(ln/3*pi))*2/3;
+    dlng+=(150*Math.sin(ln/12*pi)+300*Math.sin(ln/30*pi))*2/3;
+    const rad=la0/180*pi,magic=1-ee*Math.sin(rad)**2;
+    dlat=dlat*180/((a*(1-ee))/(magic*Math.sqrt(magic))*pi);
+    dlng=dlng*180/(a/Math.sqrt(magic)*Math.cos(rad)*pi);return[dlat,dlng];};
+  let wlat=lat,wlng=lng;
+  for(let i=0;i<5;i++){const[dlat,dlng]=delta(wlat,wlng);wlat=lat-dlat;wlng=lng-dlng;}
+  return[wlat,wlng];
+}
+function wgsToGcj(lat,lng){const[wlat,wlng]=gcjToWgs(lat,lng);return[2*lat-wlat,2*lng-wlng]}
+function timedActive(){ // Asia/Shanghai 工作日 7-9、17:30-19:30（官方通告）
+  const now=new Date(new Date().toLocaleString('en-US',{timeZone:'Asia/Shanghai'}));
+  const w=now.getDay();if(w===0||w===6)return 0;
+  const t=now.getHours()*60+now.getMinutes();
+  return (t>=420&&t<540)||(t>=1050&&t<1170)?1:0;
+}
+function roadStatus(r){const d=r.distance_m;
+  const main=(r.category==='交通繁忙路段'||/大道|快速路|高速|公路/.test(r.name))?1:0;
+  const[on,crit]=main?[15,40]:[8,25];
+  const timed=r.category==='分时段严管路段';
+  if(timed&&!timedActive())return d<=crit?'timed_off':'far';
+  if(d<=on)return'on';if(d<=crit)return'crit';if(d<100)return'near';if(d<300)return'dense';return'far';
+}
+function nearestRoads(lat,lng){const best=new Map();
+  for(let i=0;i<D.segs.length;i+=5){
+    const[d,nlng,nlat]=distSeg(lat,lng,D.segs[i+1],D.segs[i+2],D.segs[i+3],D.segs[i+4]);
+    const id=D.segs[i];
+    if(!best.has(id)||d<best.get(id).d)best.set(id,{d,nlng,nlat});
+  }
+  return[...best.entries()].sort((a,b)=>a[1].d-b[1].d).slice(0,10).map(([id,b])=>{
+    const r=D.roads[id];
+    return{name:r[0],district:r[1],category:r[2],start:r[3],end:r[4],distance_m:Math.round(b.d)};
+  });
+}
+function nearestMons(lat,lng){
+  return D.mons.map(m=>({location:m[0],district:m[1],type:m[2],distance_m:Math.round(distPt(lat,lng,m[4],m[3]))}))
+    .sort((a,b)=>a.distance_m-b.distance_m).slice(0,3);
+}
+async function osmCandidates(lat,lng){
+  const radius=800,strict=new Set(D.roads.map(r=>r[0]));
+  const skip=new Set(['motorway','motorway_link','trunk','trunk_link','footway','path','cycleway','pedestrian','steps','construction','proposed']);
+  let ways=[],source='';
+  const query=`[out:json][timeout:15];way(around:${radius},${lat},${lng})[highway][name];out geom;`;
+  for(const host of['overpass-api.de','lz4.overpass-api.de']){
+    try{
+      const ctl=new AbortController();setTimeout(()=>ctl.abort(),20000);
+      const r=await fetch(`https://${host}/api/interpreter`,{method:'POST',body:'data='+encodeURIComponent(query),signal:ctl.signal});
+      const j=await r.json();
+      ways=j.elements.filter(e=>e.tags&&e.geometry).map(e=>[e.tags.name,e.tags.highway,e.geometry.map(g=>[g.lon,g.lat])]);
+      source='Overpass';break;
+    }catch(e){ways=[];}
+  }
+  if(!source){
+    const dlat=radius/110540,dlng=radius/(111320*Math.cos(lat*Math.PI/180));
+    const bbox=`${(lng-dlng).toFixed(6)},${(lat-dlat).toFixed(6)},${(lng+dlng).toFixed(6)},${(lat+dlat).toFixed(6)}`;
+    const ctl=new AbortController();setTimeout(()=>ctl.abort(),30000);
+    const r=await fetch(`https://api.openstreetmap.org/api/0.6/map?bbox=${bbox}`,{signal:ctl.signal});
+    const xml=new DOMParser().parseFromString(await r.text(),'text/xml');
+    const nodes={};
+    xml.querySelectorAll('node').forEach(n=>nodes[n.getAttribute('id')]=[+n.getAttribute('lon'),+n.getAttribute('lat')]);
+    xml.querySelectorAll('way').forEach(w=>{
+      const tags={};w.querySelectorAll('tag').forEach(t=>tags[t.getAttribute('k')]=t.getAttribute('v'));
+      if(!tags.highway||!tags.name)return;
+      const pts=[...w.querySelectorAll('nd')].map(nd=>nodes[nd.getAttribute('ref')]).filter(Boolean);
+      if(pts.length>=2)ways.push([tags.name,tags.highway,pts]);
+    });
+    source='OSM map API';
+  }
+  const best={};
+  for(const[name,hw,pts]of ways){
+    if(!name||skip.has(hw)||strict.has(name))continue;
+    let bd=1e18,blng=0,blat=0;
+    for(let i=0;i<pts.length-1;i++){
+      const[d,nlng,nlat]=distSeg(lat,lng,pts[i][0],pts[i][1],pts[i+1][0],pts[i+1][1]);
+      if(d<bd){bd=d;blng=nlng;blat=nlat;}
+    }
+    if(!best[name]||bd<best[name].d)best[name]={d:Math.round(bd),hw,nlng:blng,nlat:blat};
+  }
+  const cand=Object.entries(best).map(([name,b])=>{
+    const mon_d=Math.round(Math.min(...D.mons.map(m=>distPt(b.nlat,b.nlng,m[4],m[3]))));
+    const score=Math.min(mon_d,800)*2-b.d+(/residential|service|tertiary/.test(b.hw)?100:0);
+    const[glat,glng]=wgsToGcj(b.nlat,b.nlng);
+    return{name,distance_m:b.d,monitor_m:mon_d,score,
+      nav:`https://uri.amap.com/navigation?to=${glng.toFixed(6)},${glat.toFixed(6)},${encodeURIComponent(name)}&mode=car&coordinate=gaode&callnative=1`};
+  }).sort((a,b)=>b.score-a.score).slice(0,3);
+  return{source,items:cand};
+}
+function render(d){
+  let h='';
+  if(d.mode==='name'){
+    h=d.strict?'<h3 class=red>🔴 在严管名单</h3>':'<h3 class=green>🟢 不在严管名单</h3>';
+    h+=d.items.map(i=>'<div class=card><b>'+esc(i.name)+'</b> '+esc(i.district)+' · '+esc(i.category)+'<br><small>'+esc(i.start)+' → '+esc(i.end)+'</small></div>').join('');
+    if(d.strict&&d.items.some(i=>i.category.includes('分时段')))h+='<p>'+(d.timed_active?'现在是分时段严管时段内，按严管处理':'现在不在分时段严管时段（工作日7-9、17:30-19:30），按非严管管理，仍看现场标志')+'</p>';
+  }else{
+    const V={red:'🔴 就在严管路段，不能临停',orange:'🟠 临界/紧邻严管路，按不能停处理',yellow:'🟡 不在这条严管路上，周边严管密度高，谨慎',green:'🟢 不在已公布严管路段上'};
+    h='<h3 class='+d.verdict+'>'+V[d.verdict]+'</h3>';
+    if(d.timed_active)h+='<p><small>现在是分时段严管时段内</small></p>';
+    h+='<h4>最近严管路</h4>'+d.roads.map(i=>'<div class=card><b>'+esc(i.name)+'</b> '+i.distance_m+'米 · '+esc(i.category)+'<br><small>'+esc(i.district)+' '+esc(i.start)+' → '+esc(i.end)+(i.status==='timed_off'?' · 分时段非严管时段':'')+'</small></div>').join('');
+    h+='<h4>最近已公布监控</h4>'+d.monitors.map(i=>'<div class=card>'+esc(i.location)+' · '+i.distance_m+'米<br><small>'+esc(i.type)+' · 官方公告</small></div>').join('');
+    h+='<h4>推荐非严管路（离监控远优先）</h4>';
+    h+=d.candidates.items.length?d.candidates.items.map(i=>'<div class=card><b>'+esc(i.name)+'</b> 约'+i.distance_m+'米 · 最近已公布监控'+i.monitor_m+'米<br><a href="'+i.nav+'">🧭 高德导航过去</a></div>').join(''):'<p>附近候选路查询失败，稍后再试</p>';
+  }
+  out.innerHTML=h;
+}
+async function queryGeo(lat,lng){
+  if(!D){msg.textContent='数据还没加载完，稍等';return}
+  out.innerHTML='查询中…';
+  const roads=nearestRoads(lat,lng);
+  let verdict='green';
+  for(const r of roads)r.status=roadStatus(r);
+  for(const r of roads){const st=r.status;
+    if(st==='on'){verdict='red';break;}
+    if(st==='crit'&&verdict!=='red')verdict='orange';
+    if(st==='near'&&verdict==='green')verdict='orange';
+    if(st==='dense'&&verdict==='green')verdict='yellow';
+  }
+  let candidates={source:'none',items:[]};
+  try{candidates=await osmCandidates(lat,lng);}catch(e){}
+  render({mode:'geo',verdict,timed_active:timedActive(),roads:roads.slice(0,5),monitors:nearestMons(lat,lng),candidates});
+}
+function queryName(name){
+  if(!D){msg.textContent='数据还没加载完，稍等';return}
+  let hit=D.roads.filter(r=>r[0]===name);
+  if(!hit.length)hit=D.roads.filter(r=>r[0].includes(name));
+  render({mode:'name',strict:hit.length?1:0,timed_active:timedActive(),
+    items:hit.slice(0,10).map(r=>({name:r[0],district:r[1],category:r[2],start:r[3],end:r[4]}))});
+}
+function locate(){
+  if(!window.isSecureContext){msg.textContent='当前不是HTTPS页面，浏览器禁止自动定位。请用下方路名/坐标查。';return}
+  msg.textContent='定位中…';
+  navigator.geolocation.getCurrentPosition(p=>{lastPos=p.coords;msg.textContent='定位精度约'+Math.round(p.coords.accuracy)+'米';
+      queryGeo(p.coords.latitude,p.coords.longitude);},
+    e=>{msg.textContent='定位失败：'+e.message+'，请允许定位权限，或用路名/坐标查';},
+    {enableHighAccuracy:true,timeout:10000});
+}
+document.getElementById('loc').onclick=locate;
+document.getElementById('byname').onclick=()=>queryName(document.getElementById('name').value.trim());
+document.getElementById('bycoord').onclick=()=>{
+  const v=document.getElementById('coord').value.split(/[,，\s]+/).map(Number);
+  if(v.length<2||isNaN(v[0])||isNaN(v[1])){out.innerHTML='坐标不对';return}
+  let[lat,lng]=v;
+  if(document.getElementById('gcj').checked)[lat,lng]=gcjToWgs(lat,lng);
+  lastPos={latitude:lat,longitude:lng};
+  queryGeo(lat,lng);
+};
+document.getElementById('report').onclick=()=>{
+  if(!lastPos){msg.textContent='先点“用当前位置查”拿到定位，再记录';return}
+  const rec={lat:lastPos.latitude,lng:lastPos.longitude,time:new Date().toISOString()};
+  const list=JSON.parse(localStorage.getItem('camera_reports')||'[]');
+  list.push(rec);localStorage.setItem('camera_reports',JSON.stringify(list));
+  const text='这里有抓拍：'+rec.lat.toFixed(6)+','+rec.lng.toFixed(6)+'（'+rec.time+'）';
+  if(navigator.clipboard)navigator.clipboard.writeText(text).catch(()=>{});
+  msg.textContent='已记录在本机并复制，发给豆包即可补进点位：'+text;
+};
+fetch('data.json').then(r=>r.json()).then(d=>{
+  D=d;const m=d.meta;
+  document.getElementById('meta').innerHTML='<small>数据来源：'+esc(m.roads_source)+'严管路通告（'+m.roads_total+'条，有效期 '+m.valid_from+' 至 '+m.valid_to+'）；监控 '+m.monitors_total+' 套（官方公告）。分时段严管：工作日7:00-9:00、17:30-19:30。</small>';
+  const today=new Date(new Date().toLocaleString('en-US',{timeZone:'Asia/Shanghai'})).toISOString().slice(0,10);
+  if(today>m.valid_to)document.getElementById('notice').innerHTML='<span style="color:#c00;font-weight:bold">⚠️ 数据已过期（有效期至 '+m.valid_to+'），更新中，判断仅供参考</span>';
+  const q=new URLSearchParams(location.search);
+  if(q.get('lat')&&q.get('lng')){ // 测试/分享坐标入口
+    lastPos={latitude:+q.get('lat'),longitude:+q.get('lng')};
+    msg.textContent='按链接坐标查询';
+    queryGeo(+q.get('lat'),+q.get('lng'));
+  }else locate(); // 打开自动定位
+}).catch(e=>{msg.textContent='数据加载失败：'+e.message});
+</script></body></html>
