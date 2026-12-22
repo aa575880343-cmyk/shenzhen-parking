@@ -198,6 +198,39 @@ function parseCoordInput(raw){
   if(m){const r=done(m[1],m[2]);if(r)return r;}
   return null;
 }
+function extractPlaceName(raw){
+  let text=String(raw||'').trim(); if(!text)return '';
+  try{text=decodeURIComponent(text)}catch(e){}
+  // 1) 链接参数里的地点名/地址：高德 poi 分享常带 name/q/keyword/title/address 等
+  const keys=['name','q','keyword','query','title','address','addr','destname','dname','poiname','poi_name','destination','to_name','endname'];
+  for(const k of keys){
+    const m=text.match(new RegExp('[?&#]'+k+'=([^&#;]+)','i'));
+    if(m){const v=m[1].replace(/\+/g,' ').trim();
+      if(/[\u4e00-\u9fa5]/.test(v)&&!/^\d+$/.test(v))return v;}
+  }
+  // 2) 粘贴文本里链接外的中文地址（如「科苑南路1239号 https://m.amap.com/...」）
+  const noUrl=text.replace(/https?:\/\/\S+/gi,' ').replace(/\s+/g,' ').trim();
+  if(/[\u4e00-\u9fa5]/.test(noUrl)&&noUrl.length>=3&&noUrl.length<=60)return noUrl;
+  return '';
+}
+function extractRoadName(place){
+  const m=String(place||'').match(/([\u4e00-\u9fa5]{1,8}?(?:大道|快速路|环路|公路|路|街|巷|道))/);
+  return m?m[1]:'';
+}
+async function geocodeShenzhen(place){
+  // OSM Nominatim 免费跨域地理编码，限定深圳范围；精度多为道路/地点级，非门牌级
+  const q=/深圳/.test(place)?place:'深圳市 '+place;
+  const url='https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&countrycodes=cn&bounded=1&viewbox=113.75,22.85,114.65,22.45&q='+encodeURIComponent(q);
+  const ctl=new AbortController();setTimeout(()=>ctl.abort(),15000);
+  const r=await fetch(url,{signal:ctl.signal,headers:{'Accept':'application/json'}});
+  if(!r.ok)throw new Error('地理编码服务返回 '+r.status);
+  const j=await r.json();
+  if(!j.length){ // 门牌地址常查不到，退到路名再试（如科苑南路1239号→科苑南路）
+    const road=extractRoadName(place);
+    if(road&&road!==place)return geocodeShenzhen(road);
+    return null;}
+  return{lat:+j[0].lat,lng:+j[0].lon,label:j[0].display_name||place};
+}
 function locate(){
   if(!window.isSecureContext){msg.textContent='当前不是HTTPS页面，浏览器禁止自动定位。请用下方路名/坐标查。';return}
   msg.textContent='定位中…';
@@ -208,10 +241,29 @@ function locate(){
 }
 document.getElementById('loc').onclick=locate;
 document.getElementById('byname').onclick=()=>queryName(document.getElementById('name').value.trim());
-document.getElementById('bycoord').onclick=()=>{
+document.getElementById('bycoord').onclick=async()=>{
   const raw=document.getElementById('coord').value;
   const r=parseCoordInput(raw);
-  if(!r){out.innerHTML='<p style="font-size:20px">没解析到坐标：微信位置卡片/高德分享链接常只有地址或地点编号、不带经纬度。请点上方「📍 用当前位置查」自动定位，或在上方输入路名查；也可粘贴「纬度22.54 经度113.93」这样的坐标文本。</p>';out.scrollIntoView({behavior:'smooth',block:'start'});return}
+  if(!r){
+    const place=extractPlaceName(raw);
+    if(!place){out.innerHTML='<p style="font-size:20px">这条链接里既没坐标、也没地点名（只有地点编号，网页读不到位置）。请点上方「📍 用当前位置查」自动定位，或把地点名/路名一起粘贴（如「科苑南路1239号」），也可粘贴「纬度22.54 经度113.93」坐标文本。</p>';out.scrollIntoView({behavior:'smooth',block:'start'});return}
+    const road=extractRoadName(place);
+    const strictHit=road&&D&&D.roads.some(x=>x[0]===road||x[0].includes(road)||road.includes(x[0]));
+    if(strictHit){msg.textContent='已从链接提取路名「'+road+'」，按严管名单判断';queryName(road);return}
+    msg.textContent='已从链接提取地点「'+place+'」，正在转坐标…';
+    out.innerHTML='<p style="font-size:22px">地址转坐标中…</p>';out.scrollIntoView({behavior:'smooth',block:'start'});
+    try{
+      const g=await geocodeShenzhen(place);
+      if(g){lastPos={latitude:g.lat,longitude:g.lng};
+        msg.textContent='地点「'+place+'」已转坐标（OSM地理编码，道路/地点级精度，可能有偏差）：'+g.lat.toFixed(6)+','+g.lng.toFixed(6);
+        queryGeo(g.lat,g.lng);return}
+      if(road){msg.textContent='地址转坐标没找到该地点，先按路名「'+road+'」查严管名单';queryName(road);return}
+      out.innerHTML='<p style="font-size:20px">地点「'+esc(place)+'」在深圳范围内没转出坐标（OSM 无此地址）。请点「📍 用当前位置查」自动定位，或输入路名查。</p>';
+    }catch(e){
+      if(road){msg.textContent='地址转坐标失败（'+e.message+'），先按路名「'+road+'」查严管名单';queryName(road);return}
+      out.innerHTML='<p style="font-size:20px">地址转坐标失败：'+esc(e.message)+'。请点「📍 用当前位置查」自动定位，或输入路名查。</p>';
+    }
+    out.scrollIntoView({behavior:'smooth',block:'start'});return}
   let{lat,lng}=r;
   if(r.bd)[lat,lng]=bdToGcj(lat,lng);
   if(r.gcj||r.bd||document.getElementById('gcj').checked)[lat,lng]=gcjToWgs(lat,lng);
