@@ -1,15 +1,15 @@
 <!doctype html><html lang=zh-CN><head><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>
-<title>深圳临停防抓拍</title><style>body{font-family:sans-serif;padding:18px;max-width:560px;margin:auto}button{font-size:20px;padding:14px 22px;width:100%;margin:8px 0}input{font-size:17px;padding:10px;width:100%;box-sizing:border-box;margin:6px 0}.card{border:1px solid #ddd;border-radius:12px;padding:12px;margin:10px 0}.red{color:#c00}.orange{color:#e65100}.yellow{color:#9e7d00}.green{color:#1b7a1b}small{color:#666}</style></head>
+<title>深圳临停防抓拍</title><style>body{font-family:sans-serif;padding:18px;max-width:560px;margin:auto}button{font-size:20px;padding:14px 22px;width:100%;margin:8px 0}input{font-size:17px;padding:10px;width:100%;box-sizing:border-box;margin:6px 0}.card{border:1px solid #ddd;border-radius:12px;padding:12px;margin:10px 0}.red{color:#c00}.orange{color:#e65100}.yellow{color:#9e7d00}.green{color:#1b7a1b}small{color:#666}.verdict{font-size:30px;line-height:1.3;padding:16px;border-radius:14px;margin:12px 0}.verdict.red{background:#fde8e8}.verdict.orange{background:#fff0e0}.verdict.yellow{background:#fff8d6}.verdict.green{background:#e6f4e6}</style></head>
 <body><h2>深圳临停防抓拍</h2>
 <p id=meta><small>数据加载中…</small></p>
 <p id=notice></p>
 <button id=loc>📍 用当前位置查</button>
 <p id=msg></p>
+<div id=out></div>
 <input id=name placeholder='或输入路名，如 高新中四道'><button id=byname>按路名查</button>
-<input id=coord placeholder='或粘贴坐标 lat,lng（高德/微信坐标勾选下方）'>
+<input id=coord placeholder='或粘贴坐标/微信·高德·腾讯·百度分享链接'>
 <label><input type=checkbox id=gcj style='width:auto'> 这是高德/微信坐标(GCJ-02)</label>
 <button id=bycoord>按坐标查</button>
-<div id=out></div>
 <hr><p><small>看到抓拍摄像头？记录下来补全点位：</small></p>
 <button id=report>📷 这里有抓拍（记录当前位置）</button>
 <p><small>⚠️ 不在严管名单≠保证不被拍：黄线、禁停牌、巡逻车、铁骑、无人机仍可能抓拍，现场标志优先。监控数据只是已公布公告，非全市所有摄像头。</small></p>
@@ -123,12 +123,12 @@ async function osmCandidates(lat,lng){
 function render(d){
   let h='';
   if(d.mode==='name'){
-    h=d.strict?'<h3 class=red>🔴 在严管名单</h3>':'<h3 class=green>🟢 不在严管名单</h3>';
+    h=d.strict?'<h3 class="verdict red">🔴 在严管名单</h3>':'<h3 class="verdict green">🟢 不在严管名单</h3>';
     h+=d.items.map(i=>'<div class=card><b>'+esc(i.name)+'</b> '+esc(i.district)+' · '+esc(i.category)+'<br><small>'+esc(i.start)+' → '+esc(i.end)+'</small></div>').join('');
     if(d.strict&&d.items.some(i=>i.category.includes('分时段')))h+='<p>'+(d.timed_active?'现在是分时段严管时段内，按严管处理':'现在不在分时段严管时段（工作日7-9、17:30-19:30），按非严管管理，仍看现场标志')+'</p>';
   }else{
     const V={red:'🔴 就在严管路段，不能临停',orange:'🟠 临界/紧邻严管路，按不能停处理',yellow:'🟡 不在这条严管路上，周边严管密度高，谨慎',green:'🟢 不在已公布严管路段上'};
-    h='<h3 class='+d.verdict+'>'+V[d.verdict]+'</h3>';
+    h='<h3 class="verdict '+d.verdict+'">'+V[d.verdict]+'</h3>';
     if(d.timed_active)h+='<p><small>现在是分时段严管时段内</small></p>';
     h+='<h4>最近严管路</h4>'+d.roads.map(i=>'<div class=card><b>'+esc(i.name)+'</b> '+i.distance_m+'米 · '+esc(i.category)+'<br><small>'+esc(i.district)+' '+esc(i.start)+' → '+esc(i.end)+(i.status==='timed_off'?' · 分时段非严管时段':'')+'</small></div>').join('');
     h+='<h4>最近已公布监控</h4>'+d.monitors.map(i=>'<div class=card>'+esc(i.location)+' · '+i.distance_m+'米<br><small>'+esc(i.type)+' · 官方公告</small></div>').join('');
@@ -136,10 +136,11 @@ function render(d){
     h+=d.candidates.items.length?d.candidates.items.map(i=>'<div class=card><b>'+esc(i.name)+'</b> 约'+i.distance_m+'米 · 最近已公布监控'+i.monitor_m+'米<br><a href="'+i.nav+'">🧭 高德导航过去</a></div>').join(''):'<p>附近候选路查询失败，稍后再试</p>';
   }
   out.innerHTML=h;
+  out.scrollIntoView({behavior:'smooth',block:'start'});
 }
 async function queryGeo(lat,lng){
   if(!D){msg.textContent='数据还没加载完，稍等';return}
-  out.innerHTML='查询中…';
+  out.innerHTML='<p style="font-size:22px">查询中…</p>';out.scrollIntoView({behavior:'smooth',block:'start'});
   const roads=nearestRoads(lat,lng);
   let verdict='green';
   for(const r of roads)r.status=roadStatus(r);
@@ -160,6 +161,43 @@ function queryName(name){
   render({mode:'name',strict:hit.length?1:0,timed_active:timedActive(),
     items:hit.slice(0,10).map(r=>({name:r[0],district:r[1],category:r[2],start:r[3],end:r[4]}))});
 }
+
+function bdToGcj(lat,lng){const x=lng-0.0065,y=lat-0.006,z=Math.sqrt(x*x+y*y)-0.00002*Math.sin(y*Math.PI*3000/180),t=Math.atan2(y,x)-0.000003*Math.cos(x*Math.PI*3000/180);return[z*Math.sin(t),z*Math.cos(t)]}
+function pairToLatLng(a,b){ // 中国范围判序：纬度3-54、经度73-135
+  if(a>60&&b<60)return[b,a]; if(a<60&&b>60)return[a,b]; return null;
+}
+function parseCoordInput(raw){
+  const v=String(raw||'').trim(); if(!v)return null;
+  let text=v; try{text=decodeURIComponent(v)}catch(e){}
+  const isBaidu=/baidu|map\.baidu|bd09/i.test(text);
+  // 微信定位底层腾讯坐标 GCJ-02；微信分享常见 apis.map.qq.com/uri/v1/geocoder?coord=lat,lng
+  // 及 tools/poimarker?marker=coord:lat,lng;title:...，或只有地址文字的位置卡片（无坐标）
+  const isGcj=/amap|gaode|qq\.com|tencent|weixin|微信|gcj/i.test(text);
+  const num='(-?\\d{1,3}(?:\\.\\d+)?)';
+  const done=(a,b)=>{const r=pairToLatLng(+a,+b);return r?{lat:r[0],lng:r[1],gcj:isGcj,bd:isBaidu}:null};
+  // 1) 带标签文本：纬度22.54 经度113.93 / lat:22.54 lng:113.93（任意顺序、冒号等号皆可）
+  let la=text.match(new RegExp('(?:纬度|latitude|lat)\\s*[:：=]?\\s*'+num,'i'));
+  let ln=text.match(new RegExp('(?:经度|longitude|lng|lon)\\s*[:：=]?\\s*'+num,'i'));
+  if(la&&ln){const r=done(la[1],ln[1]);if(r)return r;}
+  // 2) 链接参数：高德 position/to=lng,lat；腾讯/微信 coord=或coord:lat,lng；百度 location=lat,lng
+  const patterns=[
+    new RegExp('(?:position|to|from|destination|origin|center|lnglat|lonlat)\\s*[:=]\\s*'+num+'\\s*[,，;；]\\s*'+num,'i'),
+    new RegExp('coord\\s*[:=]\\s*'+num+'\\s*[,，;；]\\s*'+num,'i'),
+    new RegExp('(?:location|coordinate|point|latlng|marker)\\s*[:=]\\s*'+num+'\\s*[,，;；]\\s*'+num,'i'),
+    new RegExp('(?:lat|latitude)\\s*[:=]\\s*'+num+'[^0-9.-]*?(?:lng|lon|longitude)\\s*[:=]\\s*'+num,'i'),
+    new RegExp('(?:lng|lon|longitude)\\s*[:=]\\s*'+num+'[^0-9.-]*?(?:lat|latitude)\\s*[:=]\\s*'+num,'i'),
+  ];
+  for(const re of patterns){const m=text.match(re);if(m){const r=done(m[1],m[2]);if(r)return r;}}
+  // 3) 带方向后缀：22.54°N 113.93°E（也认 22.54N,113.93E）
+  let m=text.match(new RegExp(num+'\\s*°?\\s*[Nn北][^0-9.-]*?'+num+'\\s*°?\\s*[Ee东]'));
+  if(m){const r=done(m[1],m[2]);if(r)return r;}
+  m=text.match(new RegExp(num+'\\s*°?\\s*[Ee东][^0-9.-]*?'+num+'\\s*°?\\s*[Nn北]'));
+  if(m){const r=done(m[2],m[1]);if(r)return r;}
+  // 4) 纯坐标对：22.54,113.93 / 22.54 113.93 / (113.93,22.54)
+  m=text.match(new RegExp(num+'\\s*[,，;；/\\s]+\\s*'+num));
+  if(m){const r=done(m[1],m[2]);if(r)return r;}
+  return null;
+}
 function locate(){
   if(!window.isSecureContext){msg.textContent='当前不是HTTPS页面，浏览器禁止自动定位。请用下方路名/坐标查。';return}
   msg.textContent='定位中…';
@@ -171,11 +209,14 @@ function locate(){
 document.getElementById('loc').onclick=locate;
 document.getElementById('byname').onclick=()=>queryName(document.getElementById('name').value.trim());
 document.getElementById('bycoord').onclick=()=>{
-  const v=document.getElementById('coord').value.split(/[,，\s]+/).map(Number);
-  if(v.length<2||isNaN(v[0])||isNaN(v[1])){out.innerHTML='坐标不对';return}
-  let[lat,lng]=v;
-  if(document.getElementById('gcj').checked)[lat,lng]=gcjToWgs(lat,lng);
+  const raw=document.getElementById('coord').value;
+  const r=parseCoordInput(raw);
+  if(!r){out.innerHTML='<p style="font-size:20px">没解析到坐标：微信位置卡片/高德分享链接常只有地址或地点编号、不带经纬度。请点上方「📍 用当前位置查」自动定位，或在上方输入路名查；也可粘贴「纬度22.54 经度113.93」这样的坐标文本。</p>';out.scrollIntoView({behavior:'smooth',block:'start'});return}
+  let{lat,lng}=r;
+  if(r.bd)[lat,lng]=bdToGcj(lat,lng);
+  if(r.gcj||r.bd||document.getElementById('gcj').checked)[lat,lng]=gcjToWgs(lat,lng);
   lastPos={latitude:lat,longitude:lng};
+  msg.textContent='已解析坐标 '+lat.toFixed(6)+','+lng.toFixed(6);
   queryGeo(lat,lng);
 };
 document.getElementById('report').onclick=()=>{
